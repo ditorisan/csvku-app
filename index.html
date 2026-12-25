@@ -284,31 +284,28 @@
       <!-- Workspace / Viewer Section -->
       <section id="viewerSection" class="hidden flex-col gap-4">
 
-        <!-- Quick Summary Bar -->
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <div class="surface-card rounded-xl px-3.5 py-3 min-w-0">
-            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Nama File</p>
-            <p id="statFileName" class="mt-1 truncate text-sm font-semibold text-cornsilk" title="">-</p>
+        <!-- Compact Single Metadata Bar -->
+        <div class="surface-card flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-lg px-4 py-2 text-xs sm:text-sm">
+          <!-- Left: File Icon + Truncated Name -->
+          <div class="flex min-w-0 items-center gap-2">
+            <svg class="h-4 w-4 shrink-0 text-cornsilk/80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+            </svg>
+            <span id="statFileName" class="max-w-[260px] truncate font-semibold text-cornsilk sm:max-w-[360px] lg:max-w-[460px]" title="">-</span>
           </div>
-          <div class="surface-card rounded-xl px-3.5 py-3">
-            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Ukuran File</p>
-            <p id="statFileSize" class="mt-1 font-mono text-sm font-semibold text-cornsilk tabular-nums">-</p>
-          </div>
-          <div class="surface-card rounded-xl px-3.5 py-3">
-            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Total Baris</p>
-            <p id="statTotalRows" class="mt-1 font-mono text-sm font-semibold text-cornsilk tabular-nums">-</p>
-          </div>
-          <div class="surface-card rounded-xl px-3.5 py-3">
-            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Total Kolom</p>
-            <p id="statTotalCols" class="mt-1 font-mono text-sm font-semibold text-cornsilk tabular-nums">-</p>
-          </div>
-          <div class="surface-card rounded-xl px-3.5 py-3">
-            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Delimiter</p>
-            <p id="statDelimiter" class="mt-1 font-mono text-sm font-semibold text-cornsilk">-</p>
-          </div>
-          <div class="surface-card rounded-xl px-3.5 py-3">
-            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Waktu Parsing</p>
-            <p id="statParseTime" class="mt-1 font-mono text-sm font-semibold text-cornsilk tabular-nums">-</p>
+
+          <!-- Right: Inline Stats -->
+          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs text-cornsilk/85 tabular-nums">
+            <span id="statFileSize" title="Ukuran File">-</span>
+            <span class="text-cornsilk/35 select-none" aria-hidden="true">&bull;</span>
+            <span id="statTotalRows" title="Total Baris">-</span>
+            <span class="text-cornsilk/35 select-none" aria-hidden="true">&bull;</span>
+            <span id="statTotalCols" title="Total Kolom">-</span>
+            <span class="text-cornsilk/35 select-none" aria-hidden="true">&bull;</span>
+            <span title="Delimiter terdeteksi">delim <span id="statDelimiter" class="font-semibold text-cornsilk">-</span></span>
+            <span class="text-cornsilk/35 select-none" aria-hidden="true">&bull;</span>
+            <span id="statParseTime" class="text-cornsilk" title="Waktu Parsing Wasm">-</span>
           </div>
         </div>
 
@@ -461,7 +458,7 @@
 
         <!-- Responsive Data Table Card -->
         <div class="overflow-hidden rounded-2xl border border-cornsilk/20 bg-obsidian/90 shadow-xl">
-          <div class="table-scroll max-h-[62vh] overflow-auto">
+          <div class="table-scroll max-h-[68vh] overflow-auto">
             <table class="w-full min-w-max border-collapse text-left text-sm">
               <thead id="tableHead"></thead>
               <tbody id="tableBody" class="divide-y divide-cornsilk/10"></tbody>
@@ -837,13 +834,13 @@
         logicMode = 'AND';
         operationTime.textContent = '';
 
-        // Populate quick summary bar
+        // Populate compact single metadata bar
         statFileName.textContent = fileName;
         statFileName.title = fileName;
         statFileSize.textContent = formatBytes(fileSize);
-        statTotalRows.textContent = numberFmt.format(metadata.total_rows);
-        statTotalCols.textContent = numberFmt.format(metadata.total_columns);
-        statDelimiter.textContent = metadata.delimiter === ';' ? '; (Titik Koma)' : ', (Koma)';
+        statTotalRows.textContent = `${numberFmt.format(metadata.total_rows)} rows`;
+        statTotalCols.textContent = `${numberFmt.format(metadata.total_columns)} cols`;
+        statDelimiter.textContent = metadata.delimiter === ';' ? ';' : ',';
         statParseTime.textContent = formatMs(parseMs);
 
         renderFilterPanel();
