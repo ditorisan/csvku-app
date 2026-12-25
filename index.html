@@ -598,6 +598,7 @@
     let filterRules = [];
     let nextFilterId = 1;
     let logicMode = 'AND';
+    let lastErrorSource = null;
 
     // Helpers
     function parseWasmJson(value) {
@@ -616,13 +617,15 @@
       return ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(1)} ms`;
     }
 
-    function showError(title, message) {
+    function showError(title, message, source = 'general') {
+      lastErrorSource = source;
       errorTitle.textContent = title;
       errorMessage.textContent = message;
       errorBanner.classList.remove('hidden');
     }
 
     function hideError() {
+      lastErrorSource = null;
       errorBanner.classList.add('hidden');
     }
 
@@ -780,11 +783,15 @@
       runFilters();
     }
 
-    // Load Wasm module dynamically so missing ./pkg/ shows a clear Indonesian error message
+    const WASM_BUILD_VERSION = '20261226-2';
+
+    // Load Wasm module dynamically with cache-busting so browsers always fetch the latest JS & binary
     async function initWasm() {
       try {
-        const mod = await import('./pkg/csv_viewer_wasm.js');
-        await mod.default();
+        const mod = await import(`./pkg/csv_viewer_wasm.js?v=${WASM_BUILD_VERSION}`);
+        await mod.default({
+          module_or_path: `./pkg/csv_viewer_wasm_bg.wasm?v=${WASM_BUILD_VERSION}`,
+        });
         CsvEngineClass = mod.CsvEngine;
         wasmReady = true;
         wasmStatusBadge.textContent = 'Wasm Siap';
@@ -1026,22 +1033,58 @@
       exportBtn.disabled = totalFiltered === 0;
     }
 
+    function buildRulesJson() {
+      if (!Array.isArray(filterRules) || filterRules.length === 0) {
+        return '[]';
+      }
+      const normalized = filterRules.map((rule) => {
+        const colIdx = Number(rule?.col_index);
+        return {
+          col_index: Number.isInteger(colIdx) && colIdx >= 0 ? colIdx : 0,
+          operator: String(rule?.operator ?? 'contains'),
+          value: String(rule?.value ?? ''),
+        };
+      });
+      const json = JSON.stringify(normalized);
+      return json && json.startsWith('[') ? json : '[]';
+    }
+
     function runFilters() {
       if (!engine) return;
-      const globalQuery = searchInput.value;
-      const rulesPayload = JSON.stringify(
-        filterRules.map(({ col_index, operator, value }) => ({ col_index, operator, value }))
-      );
-
-      const t0 = performance.now();
-      engine.apply_filters(globalQuery, rulesPayload, logicMode);
-      if (sortCol !== null) {
-        engine.sort_by_column(sortCol, sortAsc);
+      if (typeof engine.apply_filters !== 'function') {
+        const msg = 'Method apply_filters tidak ditemukan di modul Wasm. Rebuild dengan "wasm-pack build --target web --release" lalu hard-refresh browser.';
+        console.error('[CsvKu Wasm]', msg);
+        showError('Modul WebAssembly tidak sinkron', msg, 'filter');
+        return;
       }
-      const elapsed = performance.now() - t0;
-      currentPage = 1;
-      operationTime.textContent = `Filter: ${formatMs(elapsed)}`;
-      renderCurrentPage();
+
+      const globalQuery = String(searchInput.value ?? '');
+      const safeLogicMode = logicMode === 'OR' ? 'OR' : 'AND';
+      let rulesPayload = '[]';
+
+      try {
+        rulesPayload = buildRulesJson();
+        const t0 = performance.now();
+        engine.apply_filters(globalQuery, rulesPayload, safeLogicMode);
+        if (sortCol !== null) {
+          engine.sort_by_column(sortCol, sortAsc);
+        }
+        const elapsed = performance.now() - t0;
+        currentPage = 1;
+        operationTime.textContent = `Filter: ${formatMs(elapsed)}`;
+        if (lastErrorSource === 'filter') {
+          hideError();
+        }
+        renderCurrentPage();
+      } catch (err) {
+        const detail = err?.message || String(err);
+        console.error('[CsvKu Wasm] Gagal menjalankan apply_filters:', err, {
+          globalQuery,
+          rulesPayload,
+          logicMode: safeLogicMode,
+        });
+        showError('Gagal menerapkan filter', detail, 'filter');
+      }
     }
 
     function handleSort(colIndex) {

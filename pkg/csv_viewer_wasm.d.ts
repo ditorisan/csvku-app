@@ -49,7 +49,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_csvengine_free: (a: number, b: number) => void;
-    readonly csvengine_apply_filters: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly csvengine_apply_filters: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly csvengine_apply_search: (a: number, b: number, c: number) => void;
     readonly csvengine_export_filtered_csv: (a: number) => [number, number];
     readonly csvengine_get_metadata: (a: number) => any;
