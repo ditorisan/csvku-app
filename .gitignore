@@ -1,0 +1,13 @@
+# Rust build artifacts
+/target
+
+# Local / OS / Editor files
+.DS_Store
+Thumbs.db
+.vercel/
+.vscode/
+.idea/
+
+# PENTING: JANGAN masukkan pkg/ ke .gitignore!
+# Folder pkg/ wajib ikut di-commit ke Git agar Vercel dapat langsung
+# melakukan deploy static site tanpa perlu compile Rust di server Vercel.

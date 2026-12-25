@@ -1,0 +1,16 @@
+{
+  "name": "csv-viewer-wasm",
+  "type": "module",
+  "description": "High-performance client-side CSV viewer engine powered by Rust + WebAssembly",
+  "version": "0.1.0",
+  "files": [
+    "csv_viewer_wasm_bg.wasm",
+    "csv_viewer_wasm.js",
+    "csv_viewer_wasm.d.ts"
+  ],
+  "main": "csv_viewer_wasm.js",
+  "types": "csv_viewer_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

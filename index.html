@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CSV Viewer Wasm — Pembaca CSV Cepat Client-Side</title>
+  <meta
+    name="description"
+    content="Pembaca file CSV interaktif berbasis Rust + WebAssembly. 100% client-side, tanpa backend, performa ekstrem untuk file CSV besar."
+  />
+
+  <!-- Tailwind CSS via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            obsidian: '#0c1618',
+            tealcard: '#004643',
+            tealborder: '#0e6d68',
+            tealdeep: '#003533',
+            cornsilk: '#faf4d3',
+            cornsilkmuted: '#cfc9ab',
+          },
+          fontFamily: {
+            sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-main: #0c1618;
+      --surface: #004643;
+      --surface-deep: #003533;
+      --border-subtle: rgba(250, 244, 211, 0.16);
+      --border-strong: rgba(250, 244, 211, 0.38);
+      --text-main: #faf4d3;
+      --text-muted: rgba(250, 244, 211, 0.72);
+    }
+
+    html, body {
+      background-color: var(--bg-main);
+      color: var(--text-main);
+      min-height: 100%;
+    }
+
+    body {
+      background-image:
+        radial-gradient(ellipse 80% 50% at 50% -15%, rgba(0, 70, 67, 0.55), transparent 70%),
+        linear-gradient(rgba(250, 244, 211, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(250, 244, 211, 0.025) 1px, transparent 1px);
+      background-size: 100% 100%, 40px 40px, 40px 40px;
+      background-attachment: fixed;
+    }
+
+    .surface-card {
+      background-color: var(--surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .dropzone {
+      background: rgba(0, 70, 67, 0.48);
+      border: 1.5px dashed rgba(250, 244, 211, 0.32);
+      transition: border-color 180ms ease, background-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+    }
+
+    .dropzone:hover,
+    .dropzone:focus-visible {
+      border-color: var(--text-main);
+      background: rgba(0, 70, 67, 0.72);
+      outline: none;
+    }
+
+    .dropzone.is-dragover {
+      border-color: var(--text-main);
+      background: rgba(0, 70, 67, 0.92);
+      box-shadow: 0 0 0 4px rgba(250, 244, 211, 0.14);
+      transform: scale(1.006);
+    }
+
+    /* Custom scrollbar matching dark-teal & cornsilk palette */
+    .table-scroll::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    .table-scroll::-webkit-scrollbar-track {
+      background: #081012;
+    }
+    .table-scroll::-webkit-scrollbar-thumb {
+      background: #0e6d68;
+      border-radius: 6px;
+      border: 2px solid #081012;
+    }
+    .table-scroll::-webkit-scrollbar-thumb:hover {
+      background: rgba(250, 244, 211, 0.55);
+    }
+    .table-scroll {
+      scrollbar-width: thin;
+      scrollbar-color: #0e6d68 #081012;
+    }
+
+    /* Sticky table header solid backing & crisp separation */
+    thead th {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background-color: #004643;
+      box-shadow: inset 0 -1px 0 rgba(250, 244, 211, 0.25);
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .spinner {
+      animation: spin 0.75s linear infinite;
+    }
+  </style>
+</head>
+<body class="font-sans antialiased selection:bg-cornsilk selection:text-obsidian">
+  <div class="mx-auto flex min-h-screen w-full max-w-[1440px] flex-col px-4 py-6 sm:px-6 lg:px-8">
+
+    <!-- Compact Top Bar -->
+    <header class="mb-6 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-tealcard border border-cornsilk/25 shadow-sm">
+          <svg class="h-5 w-5 text-cornsilk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <path d="M8 13h8"></path>
+            <path d="M8 17h8"></path>
+            <path d="M12 13v4"></path>
+          </svg>
+        </div>
+        <div>
+          <p class="text-base font-semibold tracking-tight text-cornsilk leading-tight">
+            CsvKu <span class="font-mono text-xs font-medium text-cornsilk/70">Wasm</span>
+          </p>
+          <p class="text-xs text-cornsilk/65">Rust + WebAssembly CSV Engine</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 text-xs">
+        <span class="inline-flex items-center gap-1.5 rounded-full border border-cornsilk/20 bg-tealcard/70 px-3 py-1 font-medium text-cornsilk/90">
+          <span class="h-1.5 w-1.5 rounded-full bg-cornsilk"></span>
+          100% Client-Side
+        </span>
+        <span id="wasmStatusBadge" class="inline-flex items-center gap-1.5 rounded-full border border-cornsilk/15 bg-obsidian/80 px-3 py-1 font-mono text-[11px] text-cornsilk/75">
+          Memuat Wasm...
+        </span>
+      </div>
+    </header>
+
+    <!-- Error Banner -->
+    <div
+      id="errorBanner"
+      role="alert"
+      class="mb-5 hidden rounded-xl border border-amber-300/45 bg-amber-950/50 px-4 py-3 text-sm text-cornsilk shadow-sm"
+    >
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex items-start gap-2.5">
+          <svg class="mt-0.5 h-5 w-5 shrink-0 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+            <line x1="12" y1="9" x2="12" y2="13"></line>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          <div>
+            <p class="font-semibold text-cornsilk" id="errorTitle">Terjadi Kesalahan</p>
+            <p class="mt-0.5 text-cornsilk/85 leading-relaxed" id="errorMessage"></p>
+          </div>
+        </div>
+        <button
+          id="dismissErrorBtn"
+          type="button"
+          class="rounded-md px-2 py-1 text-xs font-medium text-cornsilk/75 transition hover:bg-cornsilk/10 hover:text-cornsilk"
+          aria-label="Tutup pesan error"
+        >
+          Tutup
+        </button>
+      </div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="flex flex-1 flex-col">
+
+      <!-- Hero & Dropzone View -->
+      <section id="heroSection" class="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center py-4 sm:py-8">
+        <div class="text-center mb-6 sm:mb-8">
+          <h1 class="text-3xl font-bold tracking-tight text-cornsilk sm:text-4xl lg:text-[2.65rem] lg:leading-[1.15]">
+            Buka &amp; Analisis File CSV Besar Secara Instan
+          </h1>
+          <p class="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-cornsilk/75 sm:text-base">
+            Seluruh data diparsing, dicari, dan diurutkan di memori WebAssembly (Rust) — DOM browser tetap ringan dan file tidak pernah diunggah ke server.
+          </p>
+        </div>
+
+        <!-- Dropzone -->
+        <div
+          id="dropzone"
+          role="button"
+          tabindex="0"
+          aria-label="Unggah file CSV dengan seret dan lepas atau klik untuk memilih"
+          class="dropzone relative flex flex-col items-center justify-center rounded-2xl px-6 py-12 text-center cursor-pointer sm:py-16"
+        >
+          <input id="fileInput" type="file" accept=".csv,text/csv" class="sr-only" />
+
+          <div class="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-cornsilk/25 bg-tealcard shadow-inner">
+            <svg class="h-7 w-7 text-cornsilk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </div>
+
+          <p class="text-base font-semibold text-cornsilk sm:text-lg">
+            Seret &amp; lepas file <span class="font-mono">.csv</span> ke sini
+          </p>
+          <p class="mt-1.5 text-sm text-cornsilk/70">
+            Mendukung pemisah koma (<code class="font-mono text-cornsilk">,</code>) dan titik koma (<code class="font-mono text-cornsilk">;</code>) secara otomatis
+          </p>
+
+          <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              id="browseBtn"
+              type="button"
+              class="inline-flex items-center gap-2 rounded-xl bg-cornsilk px-5 py-2.5 text-sm font-semibold text-obsidian shadow-sm transition hover:bg-cornsilk/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cornsilk"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+              Pilih File CSV
+            </button>
+
+            <button
+              id="sampleBtn"
+              type="button"
+              class="inline-flex items-center gap-2 rounded-xl border border-cornsilk/30 bg-obsidian/50 px-4 py-2.5 text-sm font-medium text-cornsilk transition hover:border-cornsilk/60 hover:bg-tealcard focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cornsilk"
+            >
+              Coba Data Contoh (1.500 baris)
+            </button>
+          </div>
+        </div>
+
+        <!-- Compact Capability Strip -->
+        <div class="mt-6 grid grid-cols-1 gap-3 text-xs text-cornsilk/75 sm:grid-cols-3">
+          <div class="surface-card rounded-xl px-4 py-3 flex items-center gap-3">
+            <span class="font-mono text-sm font-bold text-cornsilk">01</span>
+            <span>Auto-detect delimiter <code class="text-cornsilk">,</code> / <code class="text-cornsilk">;</code> &amp; strip UTF-8 BOM</span>
+          </div>
+          <div class="surface-card rounded-xl px-4 py-3 flex items-center gap-3">
+            <span class="font-mono text-sm font-bold text-cornsilk">02</span>
+            <span>Pencarian &amp; sort angka/teks super cepat di Wasm</span>
+          </div>
+          <div class="surface-card rounded-xl px-4 py-3 flex items-center gap-3">
+            <span class="font-mono text-sm font-bold text-cornsilk">03</span>
+            <span>Hanya baris halaman aktif yang dirender ke DOM</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Loading Overlay -->
+      <div
+        id="loadingState"
+        class="hidden mx-auto my-12 flex w-full max-w-md flex-col items-center justify-center rounded-2xl surface-card px-8 py-10 text-center shadow-lg"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="spinner h-10 w-10 rounded-full border-[3px] border-cornsilk/20 border-t-cornsilk"></div>
+        <p class="mt-4 text-base font-semibold text-cornsilk">Mem-parsing CSV dengan Rust + Wasm...</p>
+        <p id="loadingDetail" class="mt-1 text-xs font-mono text-cornsilk/70">Menyiapkan data...</p>
+      </div>
+
+      <!-- Workspace / Viewer Section -->
+      <section id="viewerSection" class="hidden flex-col gap-4">
+
+        <!-- Quick Summary Bar -->
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div class="surface-card rounded-xl px-3.5 py-3 min-w-0">
+            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Nama File</p>
+            <p id="statFileName" class="mt-1 truncate text-sm font-semibold text-cornsilk" title="">-</p>
+          </div>
+          <div class="surface-card rounded-xl px-3.5 py-3">
+            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Ukuran File</p>
+            <p id="statFileSize" class="mt-1 font-mono text-sm font-semibold text-cornsilk tabular-nums">-</p>
+          </div>
+          <div class="surface-card rounded-xl px-3.5 py-3">
+            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Total Baris</p>
+            <p id="statTotalRows" class="mt-1 font-mono text-sm font-semibold text-cornsilk tabular-nums">-</p>
+          </div>
+          <div class="surface-card rounded-xl px-3.5 py-3">
+            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Total Kolom</p>
+            <p id="statTotalCols" class="mt-1 font-mono text-sm font-semibold text-cornsilk tabular-nums">-</p>
+          </div>
+          <div class="surface-card rounded-xl px-3.5 py-3">
+            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Delimiter</p>
+            <p id="statDelimiter" class="mt-1 font-mono text-sm font-semibold text-cornsilk">-</p>
+          </div>
+          <div class="surface-card rounded-xl px-3.5 py-3">
+            <p class="text-[11px] font-medium uppercase tracking-wider text-cornsilk/60">Waktu Parsing</p>
+            <p id="statParseTime" class="mt-1 font-mono text-sm font-semibold text-cornsilk tabular-nums">-</p>
+          </div>
+        </div>
+
+        <!-- Interactive Toolbar -->
+        <div class="surface-card flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <!-- Search Input -->
+          <div class="relative flex-1 sm:max-w-md">
+            <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-cornsilk/60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              id="searchInput"
+              type="text"
+              placeholder="Cari di semua kolom... (tekan /)"
+              aria-label="Cari di semua kolom"
+              class="w-full rounded-xl border border-cornsilk/20 bg-obsidian/80 py-2 pl-9 pr-9 text-sm text-cornsilk placeholder:text-cornsilk/45 transition focus:border-cornsilk/70 focus:outline-none"
+            />
+            <button
+              id="clearSearchBtn"
+              type="button"
+              aria-label="Hapus pencarian"
+              class="hidden absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-cornsilk/60 transition hover:bg-cornsilk/10 hover:text-cornsilk"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Controls -->
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="flex items-center gap-2 rounded-xl border border-cornsilk/20 bg-obsidian/70 px-3 py-1.5">
+              <label for="pageSizeSelect" class="text-xs font-medium text-cornsilk/70 whitespace-nowrap">Baris/hal</label>
+              <select
+                id="pageSizeSelect"
+                class="bg-transparent font-mono text-sm font-semibold text-cornsilk focus:outline-none cursor-pointer"
+              >
+                <option value="25" class="bg-obsidian text-cornsilk">25</option>
+                <option value="50" class="bg-obsidian text-cornsilk">50</option>
+                <option value="100" class="bg-obsidian text-cornsilk">100</option>
+              </select>
+            </div>
+
+            <button
+              id="exportBtn"
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl bg-cornsilk px-3.5 py-2 text-xs font-semibold text-obsidian shadow-sm transition hover:bg-cornsilk/90 disabled:opacity-45 disabled:cursor-not-allowed sm:text-sm"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              Export Filtered CSV
+            </button>
+
+            <button
+              id="resetBtn"
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-cornsilk/30 bg-obsidian/60 px-3.5 py-2 text-xs font-medium text-cornsilk transition hover:border-cornsilk/65 hover:bg-tealdeep sm:text-sm"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                <polyline points="3 3 3 8 8 8"></polyline>
+              </svg>
+              Upload File Lain
+            </button>
+          </div>
+        </div>
+
+        <!-- Filter Timing / Result Meta -->
+        <div class="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-cornsilk/70">
+          <p id="filterSummary">Menampilkan semua baris</p>
+          <p id="operationTime" class="font-mono text-cornsilk/60"></p>
+        </div>
+
+        <!-- Responsive Data Table Card -->
+        <div class="overflow-hidden rounded-2xl border border-cornsilk/20 bg-obsidian/90 shadow-xl">
+          <div class="table-scroll max-h-[62vh] overflow-auto">
+            <table class="w-full min-w-max border-collapse text-left text-sm">
+              <thead id="tableHead"></thead>
+              <tbody id="tableBody" class="divide-y divide-cornsilk/10"></tbody>
+            </table>
+          </div>
+
+          <!-- Pagination Footer -->
+          <div class="flex flex-col gap-3 border-t border-cornsilk/15 bg-tealcard/85 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <p id="paginationRange" class="font-mono text-xs text-cornsilk/80 tabular-nums">
+              0 dari 0 hasil
+            </p>
+
+            <div class="flex items-center gap-2">
+              <button
+                id="firstPageBtn"
+                type="button"
+                class="rounded-lg border border-cornsilk/25 bg-obsidian/60 px-2.5 py-1.5 text-xs font-medium text-cornsilk transition hover:border-cornsilk/60 hover:bg-obsidian disabled:cursor-not-allowed disabled:opacity-35"
+                aria-label="Halaman pertama"
+              >
+                &laquo;
+              </button>
+              <button
+                id="prevPageBtn"
+                type="button"
+                class="rounded-lg border border-cornsilk/25 bg-obsidian/60 px-3 py-1.5 text-xs font-semibold text-cornsilk transition hover:border-cornsilk/60 hover:bg-obsidian disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                Prev
+              </button>
+              <span id="pageInfo" class="px-2 font-mono text-xs font-semibold text-cornsilk tabular-nums whitespace-nowrap">
+                Halaman 1 / 1
+              </span>
+              <button
+                id="nextPageBtn"
+                type="button"
+                class="rounded-lg border border-cornsilk/25 bg-obsidian/60 px-3 py-1.5 text-xs font-semibold text-cornsilk transition hover:border-cornsilk/60 hover:bg-obsidian disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                Next
+              </button>
+              <button
+                id="lastPageBtn"
+                type="button"
+                class="rounded-lg border border-cornsilk/25 bg-obsidian/60 px-2.5 py-1.5 text-xs font-medium text-cornsilk transition hover:border-cornsilk/60 hover:bg-obsidian disabled:cursor-not-allowed disabled:opacity-35"
+                aria-label="Halaman terakhir"
+              >
+                &raquo;
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-cornsilk/10 pt-4 text-xs text-cornsilk/50">
+      <p>Dibangun dengan Rust + WebAssembly (wasm-bindgen) &amp; Tailwind CSS.</p>
+      <p class="font-mono">Data tetap di perangkat Anda</p>
+    </footer>
+  </div>
+
+  <script type="module">
+    const numberFmt = new Intl.NumberFormat('id-ID');
+
+    // DOM references
+    const wasmStatusBadge = document.getElementById('wasmStatusBadge');
+    const errorBanner = document.getElementById('errorBanner');
+    const errorTitle = document.getElementById('errorTitle');
+    const errorMessage = document.getElementById('errorMessage');
+    const dismissErrorBtn = document.getElementById('dismissErrorBtn');
+
+    const heroSection = document.getElementById('heroSection');
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('fileInput');
+    const browseBtn = document.getElementById('browseBtn');
+    const sampleBtn = document.getElementById('sampleBtn');
+
+    const loadingState = document.getElementById('loadingState');
+    const loadingDetail = document.getElementById('loadingDetail');
+    const viewerSection = document.getElementById('viewerSection');
+
+    const statFileName = document.getElementById('statFileName');
+    const statFileSize = document.getElementById('statFileSize');
+    const statTotalRows = document.getElementById('statTotalRows');
+    const statTotalCols = document.getElementById('statTotalCols');
+    const statDelimiter = document.getElementById('statDelimiter');
+    const statParseTime = document.getElementById('statParseTime');
+
+    const searchInput = document.getElementById('searchInput');
+    const clearSearchBtn = document.getElementById('clearSearchBtn');
+    const pageSizeSelect = document.getElementById('pageSizeSelect');
+    const exportBtn = document.getElementById('exportBtn');
+    const resetBtn = document.getElementById('resetBtn');
+
+    const filterSummary = document.getElementById('filterSummary');
+    const operationTime = document.getElementById('operationTime');
+
+    const tableHead = document.getElementById('tableHead');
+    const tableBody = document.getElementById('tableBody');
+
+    const paginationRange = document.getElementById('paginationRange');
+    const firstPageBtn = document.getElementById('firstPageBtn');
+    const prevPageBtn = document.getElementById('prevPageBtn');
+    const pageInfo = document.getElementById('pageInfo');
+    const nextPageBtn = document.getElementById('nextPageBtn');
+    const lastPageBtn = document.getElementById('lastPageBtn');
+
+    // App State
+    let wasmReady = false;
+    let CsvEngineClass = null;
+    let engine = null;
+    let metadata = null;
+    let currentFileName = '';
+    let currentPage = 1;
+    let pageSize = Number(pageSizeSelect.value) || 25;
+    let totalPages = 1;
+    let sortCol = null;
+    let sortAsc = true;
+    let searchDebounceTimer = null;
+
+    // Helpers
+    function parseWasmJson(value) {
+      return typeof value === 'string' ? JSON.parse(value) : value;
+    }
+
+    function formatBytes(bytes) {
+      if (bytes === 0) return '0 B';
+      const units = ['B', 'KB', 'MB', 'GB'];
+      const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+      const val = bytes / Math.pow(1024, i);
+      return `${val.toFixed(i === 0 ? 0 : val < 10 ? 2 : 1)} ${units[i]}`;
+    }
+
+    function formatMs(ms) {
+      return ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(1)} ms`;
+    }
+
+    function showError(title, message) {
+      errorTitle.textContent = title;
+      errorMessage.textContent = message;
+      errorBanner.classList.remove('hidden');
+    }
+
+    function hideError() {
+      errorBanner.classList.add('hidden');
+    }
+
+    function setView(mode) {
+      heroSection.classList.toggle('hidden', mode !== 'hero');
+      loadingState.classList.toggle('hidden', mode !== 'loading');
+      viewerSection.classList.toggle('hidden', mode !== 'viewer');
+      viewerSection.classList.toggle('flex', mode === 'viewer');
+    }
+
+    function nextPaint() {
+      return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    }
+
+    function disposeEngine() {
+      if (engine) {
+        try {
+          engine.free();
+        } catch (_) {
+          // Ignore double-free
+        }
+        engine = null;
+      }
+      metadata = null;
+      sortCol = null;
+      sortAsc = true;
+      currentPage = 1;
+      totalPages = 1;
+    }
+
+    // Load Wasm module dynamically so missing ./pkg/ shows a clear Indonesian error message
+    async function initWasm() {
+      try {
+        const mod = await import('./pkg/csv_viewer_wasm.js');
+        await mod.default();
+        CsvEngineClass = mod.CsvEngine;
+        wasmReady = true;
+        wasmStatusBadge.textContent = 'Wasm Siap';
+        wasmStatusBadge.classList.add('text-cornsilk', 'border-cornsilk/30');
+      } catch (err) {
+        wasmReady = false;
+        wasmStatusBadge.textContent = 'Wasm Belum Dimuat';
+        wasmStatusBadge.classList.add('text-amber-300', 'border-amber-300/40');
+        showError(
+          'Modul WebAssembly belum dapat dimuat',
+          'Pastikan folder pkg/ sudah di-build dengan perintah "wasm-pack build --target web --release" dan halaman dibuka lewat server HTTP (misalnya "python3 -m http.server 8080"), bukan file://. Detail: ' +
+            (err?.message || String(err))
+        );
+      }
+    }
+
+    async function loadCsvBytes(rawBytes, fileName, fileSize) {
+      hideError();
+      if (!wasmReady || !CsvEngineClass) {
+        showError(
+          'Modul Wasm belum siap',
+          'Build terlebih dahulu dengan "wasm-pack build --target web --release" lalu jalankan melalui server HTTP.'
+        );
+        return;
+      }
+
+      setView('loading');
+      loadingDetail.textContent = `${fileName} (${formatBytes(fileSize)})`;
+      await nextPaint();
+
+      try {
+        disposeEngine();
+
+        const t0 = performance.now();
+        engine = new CsvEngineClass(rawBytes);
+        const parseMs = performance.now() - t0;
+
+        metadata = parseWasmJson(engine.get_metadata());
+        currentFileName = fileName;
+        currentPage = 1;
+        sortCol = null;
+        sortAsc = true;
+
+        searchInput.value = '';
+        clearSearchBtn.classList.add('hidden');
+        operationTime.textContent = '';
+
+        // Populate quick summary bar
+        statFileName.textContent = fileName;
+        statFileName.title = fileName;
+        statFileSize.textContent = formatBytes(fileSize);
+        statTotalRows.textContent = numberFmt.format(metadata.total_rows);
+        statTotalCols.textContent = numberFmt.format(metadata.total_columns);
+        statDelimiter.textContent = metadata.delimiter === ';' ? '; (Titik Koma)' : ', (Koma)';
+        statParseTime.textContent = formatMs(parseMs);
+
+        renderTableHeader();
+        renderCurrentPage();
+        setView('viewer');
+      } catch (err) {
+        disposeEngine();
+        setView('hero');
+        showError('Gagal mem-parsing file CSV', String(err?.message || err));
+      }
+    }
+
+    async function handleFile(file) {
+      if (!file) return;
+      const isCsv = file.name.toLowerCase().endsWith('.csv') || file.type === 'text/csv';
+      if (!isCsv) {
+        showError('Format file tidak didukung', 'Mohon pilih file berekstensi .csv.');
+        return;
+      }
+      setView('loading');
+      loadingDetail.textContent = `Membaca ${file.name} (${formatBytes(file.size)})...`;
+      await nextPaint();
+
+      try {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        await loadCsvBytes(bytes, file.name, file.size);
+      } catch (err) {
+        setView('hero');
+        showError('Gagal membaca file', String(err?.message || err));
+      }
+    }
+
+    function renderTableHeader() {
+      tableHead.innerHTML = '';
+      if (!metadata) return;
+
+      const tr = document.createElement('tr');
+
+      // Row number sticky-ish header cell
+      const indexTh = document.createElement('th');
+      indexTh.className = 'w-14 px-3 py-3 text-right font-mono text-[11px] font-semibold uppercase tracking-wider text-cornsilk/65 select-none';
+      indexTh.textContent = '#';
+      tr.appendChild(indexTh);
+
+      metadata.headers.forEach((headerText, colIndex) => {
+        const th = document.createElement('th');
+        th.className = 'p-0 text-left';
+        th.setAttribute('scope', 'col');
+
+        const isSorted = sortCol === colIndex;
+        th.setAttribute('aria-sort', isSorted ? (sortAsc ? 'ascending' : 'descending') : 'none');
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className =
+          'group flex w-full items-center justify-between gap-2 px-4 py-3 text-xs font-semibold uppercase tracking-wider transition hover:bg-cornsilk/10 focus-visible:bg-cornsilk/15 focus-visible:outline-none whitespace-nowrap';
+        btn.dataset.colIndex = String(colIndex);
+
+        const labelSpan = document.createElement('span');
+        labelSpan.className = isSorted ? 'text-cornsilk' : 'text-cornsilk/90 group-hover:text-cornsilk';
+        labelSpan.textContent = headerText || `Kolom ${colIndex + 1}`;
+
+        const arrowSpan = document.createElement('span');
+        arrowSpan.className = isSorted
+          ? 'font-mono text-[11px] text-cornsilk'
+          : 'font-mono text-[11px] text-cornsilk/35 group-hover:text-cornsilk/70';
+        arrowSpan.setAttribute('aria-hidden', 'true');
+        arrowSpan.textContent = isSorted ? (sortAsc ? '▲' : '▼') : '⇅';
+
+        btn.appendChild(labelSpan);
+        btn.appendChild(arrowSpan);
+        btn.addEventListener('click', () => handleSort(colIndex));
+
+        th.appendChild(btn);
+        tr.appendChild(th);
+      });
+
+      tableHead.appendChild(tr);
+    }
+
+    function renderCurrentPage() {
+      if (!engine || !metadata) return;
+
+      const pageData = parseWasmJson(engine.get_page(currentPage, pageSize));
+      currentPage = pageData.page;
+      totalPages = pageData.total_pages;
+
+      const totalFiltered = pageData.total_filtered;
+      const totalRows = metadata.total_rows;
+      const query = searchInput.value.trim();
+
+      // Update filter summary
+      if (query) {
+        filterSummary.textContent = `Ditemukan ${numberFmt.format(totalFiltered)} dari ${numberFmt.format(totalRows)} baris untuk "${query}"`;
+      } else {
+        filterSummary.textContent = `Menampilkan seluruh ${numberFmt.format(totalRows)} baris`;
+      }
+
+      // Render rows using DocumentFragment (strictly active page only)
+      const fragment = document.createDocumentFragment();
+      if (pageData.rows.length === 0) {
+        const emptyTr = document.createElement('tr');
+        const emptyTd = document.createElement('td');
+        emptyTd.colSpan = metadata.headers.length + 1;
+        emptyTd.className = 'px-6 py-12 text-center';
+
+        const title = document.createElement('p');
+        title.className = 'text-sm font-semibold text-cornsilk';
+        title.textContent = query
+          ? 'Tidak ada baris yang cocok dengan pencarian Anda.'
+          : 'File CSV ini tidak memiliki baris data.';
+        emptyTd.appendChild(title);
+
+        if (query) {
+          const resetSearchBtn = document.createElement('button');
+          resetSearchBtn.type = 'button';
+          resetSearchBtn.className =
+            'mt-3 rounded-lg border border-cornsilk/30 bg-tealcard px-3.5 py-1.5 text-xs font-medium text-cornsilk transition hover:border-cornsilk/70';
+          resetSearchBtn.textContent = 'Reset Pencarian';
+          resetSearchBtn.addEventListener('click', () => {
+            searchInput.value = '';
+            clearSearchBtn.classList.add('hidden');
+            runSearch('');
+          });
+          emptyTd.appendChild(resetSearchBtn);
+        }
+
+        emptyTr.appendChild(emptyTd);
+        fragment.appendChild(emptyTr);
+      } else {
+        pageData.rows.forEach((row, offset) => {
+          const tr = document.createElement('tr');
+          tr.className = offset % 2 === 0
+            ? 'bg-obsidian hover:bg-tealcard/40 transition-colors'
+            : 'bg-[#101e21] hover:bg-tealcard/40 transition-colors';
+
+          const numTd = document.createElement('td');
+          numTd.className = 'px-3 py-2.5 text-right font-mono text-xs text-cornsilk/45 tabular-nums select-none';
+          numTd.textContent = numberFmt.format(pageData.start_index + offset + 1);
+          tr.appendChild(numTd);
+
+          for (let c = 0; c < metadata.headers.length; c++) {
+            const td = document.createElement('td');
+            const val = row[c] ?? '';
+            td.className = 'max-w-[320px] truncate px-4 py-2.5 text-cornsilk/90';
+            if (val.length > 0) {
+              td.textContent = val;
+              if (val.length > 40) td.title = val;
+            } else {
+              td.classList.add('text-cornsilk/25', 'italic', 'text-xs');
+              td.textContent = '—';
+            }
+            tr.appendChild(td);
+          }
+
+          fragment.appendChild(tr);
+        });
+      }
+
+      tableBody.innerHTML = '';
+      tableBody.appendChild(fragment);
+
+      // Update pagination controls
+      if (totalFiltered === 0) {
+        paginationRange.textContent = '0 dari 0 hasil';
+      } else {
+        paginationRange.textContent = `Menampilkan ${numberFmt.format(pageData.start_index + 1)}–${numberFmt.format(pageData.end_index)} dari ${numberFmt.format(totalFiltered)} hasil`;
+      }
+      pageInfo.textContent = `Halaman ${numberFmt.format(currentPage)} / ${numberFmt.format(totalPages)}`;
+
+      const isFirst = currentPage <= 1;
+      const isLast = currentPage >= totalPages;
+      firstPageBtn.disabled = isFirst;
+      prevPageBtn.disabled = isFirst;
+      nextPageBtn.disabled = isLast;
+      lastPageBtn.disabled = isLast;
+      exportBtn.disabled = totalFiltered === 0;
+    }
+
+    function runSearch(query) {
+      if (!engine) return;
+      const t0 = performance.now();
+      engine.apply_search(query);
+      if (sortCol !== null) {
+        engine.sort_by_column(sortCol, sortAsc);
+      }
+      const elapsed = performance.now() - t0;
+      currentPage = 1;
+      operationTime.textContent = `Filter: ${formatMs(elapsed)}`;
+      renderCurrentPage();
+    }
+
+    function handleSort(colIndex) {
+      if (!engine) return;
+      if (sortCol === colIndex) {
+        sortAsc = !sortAsc;
+      } else {
+        sortCol = colIndex;
+        sortAsc = true;
+      }
+
+      const t0 = performance.now();
+      engine.sort_by_column(sortCol, sortAsc);
+      const elapsed = performance.now() - t0;
+      currentPage = 1;
+      operationTime.textContent = `Sort (${sortAsc ? 'ASC' : 'DESC'}): ${formatMs(elapsed)}`;
+      renderTableHeader();
+      renderCurrentPage();
+    }
+
+    function handleExport() {
+      if (!engine) return;
+      const csvText = engine.export_filtered_csv();
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const baseName = currentFileName.replace(/\.csv$/i, '') || 'data';
+      a.href = url;
+      a.download = `${baseName}-filtered.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    function generateSampleCsvBytes() {
+      const cities = ['Jakarta', 'Surabaya', 'Bandung', 'Medan', 'Yogyakarta', 'Makassar', 'Semarang', 'Denpasar', 'Balikpapan', 'Palembang'];
+      const categories = ['Elektronik', 'Fashion', 'Makanan & Minuman', 'Kesehatan', 'Rumah Tangga', 'Olahraga', 'Buku & ATK'];
+      const statuses = ['Selesai', 'Diproses', 'Dikirim', 'Dibatalkan'];
+      const lines = ['ID,Tanggal,Pelanggan,Kota,Kategori,Jumlah,Harga_Satuan,Total,Status'];
+
+      for (let i = 1; i <= 1500; i++) {
+        const month = String(((i * 7) % 12) + 1).padStart(2, '0');
+        const day = String(((i * 13) % 28) + 1).padStart(2, '0');
+        const qty = (i % 15) + 1;
+        const unitPrice = ((i * 37) % 90 + 10) * 5000;
+        const total = qty * unitPrice;
+        const city = cities[i % cities.length];
+        const category = categories[(i * 3) % categories.length];
+        const status = statuses[(i * 5) % statuses.length];
+        const customer = `Pelanggan_${String(i).padStart(4, '0')}`;
+        lines.push(`${i},2026-${month}-${day},${customer},${city},"${category}",${qty},${unitPrice},${total},${status}`);
+      }
+
+      return new TextEncoder().encode(lines.join('\n'));
+    }
+
+    // Event bindings
+    dismissErrorBtn.addEventListener('click', hideError);
+
+    browseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fileInput.click();
+    });
+
+    sampleBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const bytes = generateSampleCsvBytes();
+      await loadCsvBytes(bytes, 'transaksi_contoh_1500.csv', bytes.byteLength);
+    });
+
+    dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (file) handleFile(file);
+    });
+
+    ['dragenter', 'dragover'].forEach((evtName) => {
+      dropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzone.classList.add('is-dragover');
+      });
+    });
+
+    ['dragleave', 'drop'].forEach((evtName) => {
+      dropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzone.classList.remove('is-dragover');
+      });
+    });
+
+    dropzone.addEventListener('drop', (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handleFile(file);
+    });
+
+    // Prevent browser from navigating away if file is dropped outside dropzone
+    window.addEventListener('dragover', (e) => e.preventDefault());
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (!viewerSection.classList.contains('hidden')) {
+        const file = e.dataTransfer?.files?.[0];
+        if (file) handleFile(file);
+      }
+    });
+
+    searchInput.addEventListener('input', () => {
+      const val = searchInput.value;
+      clearSearchBtn.classList.toggle('hidden', val.length === 0);
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => runSearch(val), 150);
+    });
+
+    clearSearchBtn.addEventListener('click', () => {
+      clearTimeout(searchDebounceTimer);
+      searchInput.value = '';
+      clearSearchBtn.classList.add('hidden');
+      runSearch('');
+      searchInput.focus();
+    });
+
+    pageSizeSelect.addEventListener('change', () => {
+      pageSize = Number(pageSizeSelect.value) || 25;
+      currentPage = 1;
+      renderCurrentPage();
+    });
+
+    exportBtn.addEventListener('click', handleExport);
+
+    resetBtn.addEventListener('click', () => {
+      clearTimeout(searchDebounceTimer);
+      disposeEngine();
+      fileInput.value = '';
+      searchInput.value = '';
+      clearSearchBtn.classList.add('hidden');
+      tableHead.innerHTML = '';
+      tableBody.innerHTML = '';
+      hideError();
+      setView('hero');
+    });
+
+    firstPageBtn.addEventListener('click', () => {
+      if (currentPage > 1) {
+        currentPage = 1;
+        renderCurrentPage();
+      }
+    });
+    prevPageBtn.addEventListener('click', () => {
+      if (currentPage > 1) {
+        currentPage -= 1;
+        renderCurrentPage();
+      }
+    });
+    nextPageBtn.addEventListener('click', () => {
+      if (currentPage < totalPages) {
+        currentPage += 1;
+        renderCurrentPage();
+      }
+    });
+    lastPageBtn.addEventListener('click', () => {
+      if (currentPage < totalPages) {
+        currentPage = totalPages;
+        renderCurrentPage();
+      }
+    });
+
+    // Quick keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (viewerSection.classList.contains('hidden')) return;
+      if (e.key === '/' && document.activeElement !== searchInput) {
+        e.preventDefault();
+        searchInput.focus();
+        searchInput.select();
+      } else if (e.key === 'Escape' && document.activeElement === searchInput) {
+        if (searchInput.value.length > 0) {
+          searchInput.value = '';
+          clearSearchBtn.classList.add('hidden');
+          runSearch('');
+        } else {
+          searchInput.blur();
+        }
+      }
+    });
+
+    initWasm();
+  </script>
+</body>
+</html>
