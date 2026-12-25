@@ -146,7 +146,7 @@ impl CsvEngine {
     /// Filters `filtered_indices` case-insensitively across all columns.
     /// Passing an empty or whitespace-only query resets the filter to all rows.
     pub fn apply_search(&mut self, query: String) {
-        self.apply_filters(query, String::new(), "AND".to_string());
+        let _ = self.apply_filters_impl(&query, "[]", "AND");
     }
 
     /// Applies a global case-insensitive keyword filter combined with multi-column rules.
@@ -154,57 +154,14 @@ impl CsvEngine {
     /// - `rules_json`: JSON array of `{ col_index, operator, value }`. Rules with empty `value` are ignored.
     /// - `logic_mode`: `"OR"` (at least one rule matches) or `"AND"` (default; all rules must match).
     /// - Non-empty `global_query` must always match at least one column in addition to the rule group.
-    pub fn apply_filters(&mut self, global_query: String, rules_json: String, logic_mode: String) {
-        let trimmed_global = global_query.trim();
-        let compiled_global = if trimmed_global.is_empty() {
-            None
-        } else {
-            Some(PreparedText::new(trimmed_global))
-        };
-
-        let parsed_rules: Vec<FilterRule> = if rules_json.trim().is_empty() {
-            Vec::new()
-        } else {
-            serde_json::from_str(&rules_json).unwrap_or_default()
-        };
-
-        let compiled_rules: Vec<CompiledRule> = parsed_rules
-            .into_iter()
-            .filter_map(|rule| compile_rule(rule, self.headers.len()))
-            .collect();
-
-        self.filtered_indices.clear();
-
-        if compiled_global.is_none() && compiled_rules.is_empty() {
-            self.filtered_indices.extend(0..self.rows.len());
-            return;
-        }
-
-        let is_or = logic_mode.trim().eq_ignore_ascii_case("OR");
-
-        for (idx, row) in self.rows.iter().enumerate() {
-            if let Some(ref global_needle) = compiled_global {
-                let global_match = row
-                    .iter()
-                    .any(|cell| global_needle.is_contained_in(cell));
-                if !global_match {
-                    continue;
-                }
-            }
-
-            if !compiled_rules.is_empty() {
-                let rules_match = if is_or {
-                    compiled_rules.iter().any(|rule| eval_rule(row, rule))
-                } else {
-                    compiled_rules.iter().all(|rule| eval_rule(row, rule))
-                };
-                if !rules_match {
-                    continue;
-                }
-            }
-
-            self.filtered_indices.push(idx);
-        }
+    pub fn apply_filters(
+        &mut self,
+        global_query: String,
+        rules_json: String,
+        logic_mode: String,
+    ) -> Result<(), JsValue> {
+        self.apply_filters_impl(&global_query, &rules_json, &logic_mode)
+            .map_err(|msg| JsValue::from_str(&msg))
     }
 
     /// Sorts `filtered_indices` by the given column index.
@@ -331,6 +288,67 @@ impl CsvEngine {
 }
 
 impl CsvEngine {
+    fn apply_filters_impl(
+        &mut self,
+        global_query: &str,
+        rules_json: &str,
+        logic_mode: &str,
+    ) -> Result<(), String> {
+        let trimmed_global = global_query.trim();
+        let compiled_global = if trimmed_global.is_empty() {
+            None
+        } else {
+            Some(PreparedText::new(trimmed_global))
+        };
+
+        let parsed_rules: Vec<FilterRule> = if rules_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(rules_json)
+                .map_err(|err| format!("Format rules_json filter tidak valid: {}", err))?
+        };
+
+        let compiled_rules: Vec<CompiledRule> = parsed_rules
+            .into_iter()
+            .filter_map(|rule| compile_rule(rule, self.headers.len()))
+            .collect();
+
+        self.filtered_indices.clear();
+
+        if compiled_global.is_none() && compiled_rules.is_empty() {
+            self.filtered_indices.extend(0..self.rows.len());
+            return Ok(());
+        }
+
+        let is_or = logic_mode.trim().eq_ignore_ascii_case("OR");
+
+        for (idx, row) in self.rows.iter().enumerate() {
+            if let Some(ref global_needle) = compiled_global {
+                let global_match = row
+                    .iter()
+                    .any(|cell| global_needle.is_contained_in(cell));
+                if !global_match {
+                    continue;
+                }
+            }
+
+            if !compiled_rules.is_empty() {
+                let rules_match = if is_or {
+                    compiled_rules.iter().any(|rule| eval_rule(row, rule))
+                } else {
+                    compiled_rules.iter().all(|rule| eval_rule(row, rule))
+                };
+                if !rules_match {
+                    continue;
+                }
+            }
+
+            self.filtered_indices.push(idx);
+        }
+
+        Ok(())
+    }
+
     fn is_column_numeric(&self, col_index: usize) -> bool {
         let mut sampled = 0usize;
         for &idx in &self.filtered_indices {
@@ -483,21 +501,265 @@ fn parse_finite_f64(s: &str) -> Option<f64> {
     }
 }
 
-/// Parses numeric strings for filter comparisons, stripping thousands commas when present.
+/// Parses numeric strings for filter comparisons.
+/// Safely handles whitespace, currency symbols/prefixes/suffixes (e.g. `Rp`, `$`, `IDR`, `USD`, `€`),
+/// accounting negatives (`($1,200.50)`), US/ID thousand & decimal separators, and rejects `NaN`/`inf`.
 fn parse_filter_f64(s: &str) -> Option<f64> {
-    let trimmed = s.trim();
+    let mut trimmed = s.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let parsed = if trimmed.contains(',') {
-        let cleaned: String = trimmed.chars().filter(|&c| c != ',').collect();
-        cleaned.parse::<f64>()
+
+    let mut is_negative = false;
+    if trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.len() >= 2 {
+        is_negative = true;
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+    }
+
+    if let Some((sign, rest)) = strip_leading_sign(trimmed) {
+        if sign < 0 {
+            is_negative = !is_negative;
+        }
+        trimmed = rest.trim_start();
+    }
+
+    let (had_prefix_currency, is_idr, after_prefix) = strip_currency_prefix(trimmed);
+    trimmed = after_prefix.trim_start();
+
+    if let Some((sign, rest)) = strip_leading_sign(trimmed) {
+        if sign < 0 {
+            is_negative = !is_negative;
+        }
+        trimmed = rest.trim_start();
+    }
+
+    let (had_suffix_currency, is_idr_suffix, after_suffix) = strip_currency_suffix(trimmed);
+    let is_idr_currency = is_idr || is_idr_suffix;
+    let _has_currency = had_prefix_currency || had_suffix_currency;
+    trimmed = after_suffix.trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "nan" || lower == "inf" || lower == "infinity" {
+        return None;
+    }
+
+    let normalized = normalize_numeric_str(trimmed, is_idr_currency)?;
+    let parsed = normalized.parse::<f64>().ok()?;
+    if !parsed.is_finite() {
+        return None;
+    }
+
+    let value = if is_negative { -parsed } else { parsed };
+    if value.is_finite() {
+        Some(value)
     } else {
-        trimmed.parse::<f64>()
+        None
+    }
+}
+
+fn strip_leading_sign(s: &str) -> Option<(i8, &str)> {
+    if let Some(rest) = s.strip_prefix('-') {
+        Some((-1, rest))
+    } else if let Some(rest) = s.strip_prefix('\u{2212}') {
+        Some((-1, rest))
+    } else if let Some(rest) = s.strip_prefix('+') {
+        Some((1, rest))
+    } else {
+        None
+    }
+}
+
+const CURRENCY_SYMBOLS: &[&str] = &["$", "€", "£", "¥", "₹", "₩", "₱", "฿"];
+const CURRENCY_CODES: &[&str] = &[
+    "idr", "usd", "eur", "gbp", "sgd", "myr", "jpy", "aud", "cad", "cny", "rp",
+];
+
+fn strip_currency_prefix(s: &str) -> (bool, bool, &str) {
+    for sym in CURRENCY_SYMBOLS {
+        if let Some(rest) = s.strip_prefix(sym) {
+            return (true, false, rest);
+        }
+    }
+
+    for code in CURRENCY_CODES {
+        let len = code.len();
+        if s.len() >= len
+            && s.is_char_boundary(len)
+            && s[..len].eq_ignore_ascii_case(code)
+        {
+            let rest = &s[len..];
+            let next = rest.chars().next();
+            let valid_boundary = match next {
+                Some(c) => c.is_ascii_digit() || c.is_whitespace() || c == '.' || c == '-' || c == '+',
+                None => false,
+            };
+            if valid_boundary {
+                let is_idr = *code == "rp" || *code == "idr";
+                let rest = if *code == "rp" {
+                    rest.strip_prefix('.').unwrap_or(rest)
+                } else {
+                    rest
+                };
+                return (true, is_idr, rest);
+            }
+        }
+    }
+
+    (false, false, s)
+}
+
+fn strip_currency_suffix(s: &str) -> (bool, bool, &str) {
+    for sym in CURRENCY_SYMBOLS {
+        if let Some(rest) = s.strip_suffix(sym) {
+            return (true, false, rest);
+        }
+    }
+
+    for code in CURRENCY_CODES {
+        let len = code.len();
+        if s.len() >= len && s.is_char_boundary(s.len() - len) {
+            let start = s.len() - len;
+            if s[start..].eq_ignore_ascii_case(code) {
+                let rest = &s[..start];
+                let valid_boundary = match rest.chars().last() {
+                    Some(c) => c.is_ascii_digit() || c.is_whitespace(),
+                    None => false,
+                };
+                if valid_boundary {
+                    let is_idr = *code == "rp" || *code == "idr";
+                    return (true, is_idr, rest);
+                }
+            }
+        }
+    }
+
+    (false, false, s)
+}
+
+fn is_valid_grouped_int(s: &str, sep: char) -> bool {
+    let mut parts = s.split(sep);
+    let first = match parts.next() {
+        Some(p) if !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()) => p,
+        _ => return false,
     };
-    match parsed {
-        Ok(v) if v.is_finite() => Some(v),
-        _ => None,
+    let mut has_more = false;
+    for part in parts {
+        has_more = true;
+        if part.len() != 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    has_more && !first.is_empty()
+}
+
+fn is_all_ascii_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn normalize_numeric_str(s: &str, is_idr_currency: bool) -> Option<String> {
+    // Reject internal whitespace or unexpected characters early.
+    if s.chars().any(|c| c.is_whitespace()) {
+        return None;
+    }
+
+    let comma_pos = s.rfind(',');
+    let dot_pos = s.rfind('.');
+
+    match (comma_pos, dot_pos) {
+        (Some(c_idx), Some(d_idx)) => {
+            if c_idx > d_idx {
+                // European/Indonesian format: e.g. "1.500,50"
+                let (int_part, frac_part) = s.split_once(',')?;
+                if !is_valid_grouped_int(int_part, '.') || !is_all_ascii_digits(frac_part) {
+                    return None;
+                }
+                let mut out = String::with_capacity(s.len());
+                for ch in int_part.chars() {
+                    if ch != '.' {
+                        out.push(ch);
+                    }
+                }
+                out.push('.');
+                out.push_str(frac_part);
+                Some(out)
+            } else {
+                // US/UK format: e.g. "1,500.50"
+                let (int_part, frac_part) = s.split_once('.')?;
+                if !is_valid_grouped_int(int_part, ',') || !is_all_ascii_digits(frac_part) {
+                    return None;
+                }
+                let mut out = String::with_capacity(s.len());
+                for ch in int_part.chars() {
+                    if ch != ',' {
+                        out.push(ch);
+                    }
+                }
+                out.push('.');
+                out.push_str(frac_part);
+                Some(out)
+            }
+        }
+        (Some(_), None) => {
+            let comma_count = s.chars().filter(|&c| c == ',').count();
+            if comma_count > 1 {
+                if !is_valid_grouped_int(s, ',') {
+                    return None;
+                }
+                Some(s.chars().filter(|&c| c != ',').collect())
+            } else {
+                let (int_part, frac_part) = s.split_once(',')?;
+                if !is_all_ascii_digits(int_part) || !is_all_ascii_digits(frac_part) {
+                    return None;
+                }
+                if frac_part.len() == 3 && int_part.len() <= 3 && int_part != "0" {
+                    // Thousands comma: e.g. "1,500"
+                    let mut out = String::with_capacity(int_part.len() + frac_part.len());
+                    out.push_str(int_part);
+                    out.push_str(frac_part);
+                    Some(out)
+                } else {
+                    // Decimal comma: e.g. "1,5" or "12,50" or "0,500"
+                    let mut out = String::with_capacity(s.len());
+                    out.push_str(int_part);
+                    out.push('.');
+                    out.push_str(frac_part);
+                    Some(out)
+                }
+            }
+        }
+        (None, Some(_)) => {
+            let dot_count = s.chars().filter(|&c| c == '.').count();
+            if dot_count > 1 {
+                if !is_valid_grouped_int(s, '.') {
+                    return None;
+                }
+                Some(s.chars().filter(|&c| c != '.').collect())
+            } else if is_idr_currency {
+                let (int_part, frac_part) = s.split_once('.')?;
+                if !is_all_ascii_digits(int_part) || !is_all_ascii_digits(frac_part) {
+                    return None;
+                }
+                if frac_part.len() == 3 && int_part.len() <= 3 && int_part != "0" {
+                    // Indonesian currency thousands dot: e.g. "Rp 50.000"
+                    let mut out = String::with_capacity(int_part.len() + frac_part.len());
+                    out.push_str(int_part);
+                    out.push_str(frac_part);
+                    Some(out)
+                } else {
+                    Some(s.to_string())
+                }
+            } else {
+                Some(s.to_string())
+            }
+        }
+        (None, None) => Some(s.to_string()),
     }
 }
 
@@ -624,7 +886,9 @@ mod tests {
             {"col_index": 3, "operator": "gt", "value": "1,000"},
             {"col_index": 2, "operator": "contains", "value": "   "}
         ]"#;
-        engine.apply_filters(String::new(), rules.to_string(), "AND".to_string());
+        engine
+            .apply_filters_impl("", rules, "AND")
+            .expect("valid rules JSON");
         assert_eq!(engine.filtered_indices, vec![0]);
 
         // OR: city starts_with "su" OR amount lte 800
@@ -632,7 +896,9 @@ mod tests {
             {"col_index": 1, "operator": "starts_with", "value": "su"},
             {"col_index": 3, "operator": "lte", "value": "800"}
         ]"#;
-        engine.apply_filters(String::new(), or_rules.to_string(), "OR".to_string());
+        engine
+            .apply_filters_impl("", or_rules, "OR")
+            .expect("valid OR rules JSON");
         assert_eq!(engine.filtered_indices, vec![1, 2]);
 
         // Global query + rule combined (global query is mandatory even in OR mode)
@@ -640,11 +906,9 @@ mod tests {
             {"col_index": 4, "operator": "equals", "value": "paid"},
             {"col_index": 1, "operator": "equals", "value": "surabaya"}
         ]"#;
-        engine.apply_filters(
-            "jakarta".to_string(),
-            paid_or_surabaya.to_string(),
-            "OR".to_string(),
-        );
+        engine
+            .apply_filters_impl("jakarta", paid_or_surabaya, "OR")
+            .expect("valid combined filter");
         assert_eq!(engine.filtered_indices, vec![0]);
 
         // not_contains + gte + export only filtered rows
@@ -652,7 +916,9 @@ mod tests {
             {"col_index": 4, "operator": "not_contains", "value": "cancel"},
             {"col_index": 3, "operator": "gte", "value": "1500"}
         ]"#;
-        engine.apply_filters(String::new(), not_cancel_gte.to_string(), "AND".to_string());
+        engine
+            .apply_filters_impl("", not_cancel_gte, "AND")
+            .expect("valid not_contains + gte");
         assert_eq!(engine.filtered_indices, vec![0, 1, 4]);
 
         // Sort filtered indices ascending by id and verify export
@@ -670,12 +936,89 @@ mod tests {
 
         // Numeric lt skips non-numeric "N/A" cleanly
         let lt_rules = r#"[{"col_index": 3, "operator": "lt", "value": "1000"}]"#;
-        engine.apply_filters(String::new(), lt_rules.to_string(), "AND".to_string());
+        engine
+            .apply_filters_impl("", lt_rules, "AND")
+            .expect("valid lt rule");
         assert_eq!(engine.filtered_indices, vec![2]);
 
         // Reset all filters
-        engine.apply_filters(String::new(), "[]".to_string(), "AND".to_string());
+        engine
+            .apply_filters_impl("", "[]", "AND")
+            .expect("valid empty rules");
         assert_eq!(engine.filtered_indices.len(), 5);
+    }
+
+    #[test]
+    fn apply_filters_invalid_json_and_ragged_rows() {
+        let raw = "id,name,price\n1,A,\"Rp 50.000\"\n2\n3,C,\"$1,250.50\"\n4,D,NaN\n5,E,   \n";
+        let mut engine = CsvEngine::new(raw.as_bytes()).expect("should parse ragged CSV");
+
+        // Invalid JSON returns Err instead of panicking/trapping
+        assert!(engine.apply_filters_impl("", "{bad json", "AND").is_err());
+
+        // Out-of-bounds col_index safely yields 0 rows
+        let oob = r#"[{"col_index": 99, "operator": "contains", "value": "a"}]"#;
+        engine
+            .apply_filters_impl("", oob, "AND")
+            .expect("out-of-bounds col_index must not fail");
+        assert!(engine.filtered_indices.is_empty());
+
+        // Numeric gt handles currency, thousands separators, empty/space, and NaN
+        let gt_currency = r#"[{"col_index": 2, "operator": "gt", "value": "1,000"}]"#;
+        engine
+            .apply_filters_impl("", gt_currency, "AND")
+            .expect("currency gt should work");
+        assert_eq!(engine.filtered_indices, vec![0, 2]);
+
+        // Empty/short row and NaN target do not panic or match falsely
+        let nan_target = r#"[{"col_index": 2, "operator": "gt", "value": "NaN"}]"#;
+        engine
+            .apply_filters_impl("", nan_target, "AND")
+            .expect("NaN target must not fail");
+        assert!(engine.filtered_indices.is_empty());
+
+        // Direct eval_rule on an empty row slice
+        let rule = compile_rule(
+            FilterRule {
+                col_index: 2,
+                operator: "gte".to_string(),
+                value: "10".to_string(),
+            },
+            3,
+        )
+        .expect("should compile rule");
+        assert!(!eval_rule(&[], &rule));
+    }
+
+    #[test]
+    fn parse_filter_f64_edge_cases() {
+        assert_eq!(parse_filter_f64(""), None);
+        assert_eq!(parse_filter_f64("   \t\n "), None);
+        assert_eq!(parse_filter_f64("NaN"), None);
+        assert_eq!(parse_filter_f64("inf"), None);
+        assert_eq!(parse_filter_f64("-infinity"), None);
+        assert_eq!(parse_filter_f64("N/A"), None);
+        assert_eq!(parse_filter_f64("192.168.1.1"), None);
+        assert_eq!(parse_filter_f64("2026-12-26"), None);
+        assert_eq!(parse_filter_f64("12 34"), None);
+        assert_eq!(parse_filter_f64("1,500"), Some(1500.0));
+        assert_eq!(parse_filter_f64("1,234,567.89"), Some(1234567.89));
+        assert_eq!(parse_filter_f64("1.500.000"), Some(1500000.0));
+        assert_eq!(parse_filter_f64("1.500,50"), Some(1500.5));
+        assert_eq!(parse_filter_f64("0,500"), Some(0.5));
+        assert_eq!(parse_filter_f64("1,5"), Some(1.5));
+        assert_eq!(parse_filter_f64("Rp 1.500.000"), Some(1500000.0));
+        assert_eq!(parse_filter_f64("Rp. 50.000"), Some(50000.0));
+        assert_eq!(parse_filter_f64("IDR 250.000"), Some(250000.0));
+        assert_eq!(parse_filter_f64("  $1,250.50  "), Some(1250.5));
+        assert_eq!(parse_filter_f64("-$1,250.50"), Some(-1250.5));
+        assert_eq!(parse_filter_f64("($1,200.00)"), Some(-1200.0));
+        assert_eq!(parse_filter_f64("€ 1.250,75"), Some(1250.75));
+        assert_eq!(parse_filter_f64("USD 2,000"), Some(2000.0));
+        assert_eq!(parse_filter_f64("2,000 USD"), Some(2000.0));
+        assert_eq!(parse_filter_f64("90.5"), Some(90.5));
+        assert_eq!(parse_filter_f64("1.2e3"), Some(1200.0));
+        assert_eq!(parse_filter_f64("0"), Some(0.0));
     }
 
     #[test]
