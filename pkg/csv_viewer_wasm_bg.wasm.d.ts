@@ -2,6 +2,7 @@
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
 export const __wbg_csvengine_free: (a: number, b: number) => void;
+export const csvengine_apply_filters: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
 export const csvengine_apply_search: (a: number, b: number, c: number) => void;
 export const csvengine_export_filtered_csv: (a: number) => [number, number];
 export const csvengine_get_metadata: (a: number) => any;

@@ -1,9 +1,16 @@
 use csv::{ByteRecord, ReaderBuilder, WriterBuilder};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const NUMERIC_SAMPLE_LIMIT: usize = 256;
+
+#[derive(Deserialize)]
+pub struct FilterRule {
+    pub col_index: usize,
+    pub operator: String,
+    pub value: String,
+}
 
 #[derive(Serialize)]
 struct MetadataResponse<'a> {
@@ -23,6 +30,28 @@ struct PageResponse<'a> {
     start_index: usize,
     end_index: usize,
     rows: Vec<&'a [String]>,
+}
+
+enum PreparedText {
+    Ascii(Vec<u8>),
+    Unicode(String),
+}
+
+enum CompiledOp {
+    Contains(PreparedText),
+    NotContains(PreparedText),
+    Equals(PreparedText),
+    StartsWith(PreparedText),
+    Gt(f64),
+    Lt(f64),
+    Gte(f64),
+    Lte(f64),
+    AlwaysFalse,
+}
+
+struct CompiledRule {
+    col_index: usize,
+    op: CompiledOp,
 }
 
 #[wasm_bindgen]
@@ -117,35 +146,64 @@ impl CsvEngine {
     /// Filters `filtered_indices` case-insensitively across all columns.
     /// Passing an empty or whitespace-only query resets the filter to all rows.
     pub fn apply_search(&mut self, query: String) {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            self.filtered_indices.clear();
+        self.apply_filters(query, String::new(), "AND".to_string());
+    }
+
+    /// Applies a global case-insensitive keyword filter combined with multi-column rules.
+    ///
+    /// - `rules_json`: JSON array of `{ col_index, operator, value }`. Rules with empty `value` are ignored.
+    /// - `logic_mode`: `"OR"` (at least one rule matches) or `"AND"` (default; all rules must match).
+    /// - Non-empty `global_query` must always match at least one column in addition to the rule group.
+    pub fn apply_filters(&mut self, global_query: String, rules_json: String, logic_mode: String) {
+        let trimmed_global = global_query.trim();
+        let compiled_global = if trimmed_global.is_empty() {
+            None
+        } else {
+            Some(PreparedText::new(trimmed_global))
+        };
+
+        let parsed_rules: Vec<FilterRule> = if rules_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&rules_json).unwrap_or_default()
+        };
+
+        let compiled_rules: Vec<CompiledRule> = parsed_rules
+            .into_iter()
+            .filter_map(|rule| compile_rule(rule, self.headers.len()))
+            .collect();
+
+        self.filtered_indices.clear();
+
+        if compiled_global.is_none() && compiled_rules.is_empty() {
             self.filtered_indices.extend(0..self.rows.len());
             return;
         }
 
-        self.filtered_indices.clear();
+        let is_or = logic_mode.trim().eq_ignore_ascii_case("OR");
 
-        if trimmed.is_ascii() {
-            let needle_lower: Vec<u8> = trimmed.bytes().map(|b| b.to_ascii_lowercase()).collect();
-            for (idx, row) in self.rows.iter().enumerate() {
-                if row
+        for (idx, row) in self.rows.iter().enumerate() {
+            if let Some(ref global_needle) = compiled_global {
+                let global_match = row
                     .iter()
-                    .any(|cell| contains_ascii_ignore_case(cell.as_bytes(), &needle_lower))
-                {
-                    self.filtered_indices.push(idx);
+                    .any(|cell| global_needle.is_contained_in(cell));
+                if !global_match {
+                    continue;
                 }
             }
-        } else {
-            let needle_lower = trimmed.to_lowercase();
-            for (idx, row) in self.rows.iter().enumerate() {
-                if row
-                    .iter()
-                    .any(|cell| cell.to_lowercase().contains(&needle_lower))
-                {
-                    self.filtered_indices.push(idx);
+
+            if !compiled_rules.is_empty() {
+                let rules_match = if is_or {
+                    compiled_rules.iter().any(|rule| eval_rule(row, rule))
+                } else {
+                    compiled_rules.iter().all(|rule| eval_rule(row, rule))
+                };
+                if !rules_match {
+                    continue;
                 }
             }
+
+            self.filtered_indices.push(idx);
         }
     }
 
@@ -188,8 +246,16 @@ impl CsvEngine {
         } else {
             let rows = &self.rows;
             self.filtered_indices.sort_by(|&a_idx, &b_idx| {
-                let a = rows[a_idx].get(col_index).map(String::as_str).unwrap_or("").trim();
-                let b = rows[b_idx].get(col_index).map(String::as_str).unwrap_or("").trim();
+                let a = rows[a_idx]
+                    .get(col_index)
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let b = rows[b_idx]
+                    .get(col_index)
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim();
 
                 match (a.is_empty(), b.is_empty()) {
                     (false, true) => std::cmp::Ordering::Less,
@@ -268,7 +334,11 @@ impl CsvEngine {
     fn is_column_numeric(&self, col_index: usize) -> bool {
         let mut sampled = 0usize;
         for &idx in &self.filtered_indices {
-            let cell = self.rows[idx].get(col_index).map(String::as_str).unwrap_or("").trim();
+            let cell = self.rows[idx]
+                .get(col_index)
+                .map(String::as_str)
+                .unwrap_or("")
+                .trim();
             if cell.is_empty() {
                 continue;
             }
@@ -281,6 +351,93 @@ impl CsvEngine {
             }
         }
         sampled > 0
+    }
+}
+
+impl PreparedText {
+    fn new(raw: &str) -> Self {
+        if raw.is_ascii() {
+            PreparedText::Ascii(raw.bytes().map(|b| b.to_ascii_lowercase()).collect())
+        } else {
+            PreparedText::Unicode(raw.to_lowercase())
+        }
+    }
+
+    fn is_contained_in(&self, cell: &str) -> bool {
+        match self {
+            PreparedText::Ascii(needle) => contains_ascii_ignore_case(cell.as_bytes(), needle),
+            PreparedText::Unicode(needle) => cell.to_lowercase().contains(needle.as_str()),
+        }
+    }
+
+    fn equals_trimmed(&self, cell: &str) -> bool {
+        let trimmed = cell.trim();
+        match self {
+            PreparedText::Ascii(needle) => eq_ascii_ignore_case(trimmed.as_bytes(), needle),
+            PreparedText::Unicode(needle) => trimmed.to_lowercase() == *needle,
+        }
+    }
+
+    fn starts_trimmed(&self, cell: &str) -> bool {
+        let trimmed = cell.trim();
+        match self {
+            PreparedText::Ascii(needle) => starts_with_ascii_ignore_case(trimmed.as_bytes(), needle),
+            PreparedText::Unicode(needle) => trimmed.to_lowercase().starts_with(needle.as_str()),
+        }
+    }
+}
+
+fn compile_rule(rule: FilterRule, col_count: usize) -> Option<CompiledRule> {
+    let trimmed_val = rule.value.trim();
+    if trimmed_val.is_empty() {
+        return None;
+    }
+
+    if rule.col_index >= col_count {
+        return Some(CompiledRule {
+            col_index: rule.col_index,
+            op: CompiledOp::AlwaysFalse,
+        });
+    }
+
+    let op = match rule.operator.trim() {
+        "contains" => CompiledOp::Contains(PreparedText::new(trimmed_val)),
+        "not_contains" => CompiledOp::NotContains(PreparedText::new(trimmed_val)),
+        "equals" => CompiledOp::Equals(PreparedText::new(trimmed_val)),
+        "starts_with" => CompiledOp::StartsWith(PreparedText::new(trimmed_val)),
+        "gt" => parse_filter_f64(trimmed_val)
+            .map(CompiledOp::Gt)
+            .unwrap_or(CompiledOp::AlwaysFalse),
+        "lt" => parse_filter_f64(trimmed_val)
+            .map(CompiledOp::Lt)
+            .unwrap_or(CompiledOp::AlwaysFalse),
+        "gte" => parse_filter_f64(trimmed_val)
+            .map(CompiledOp::Gte)
+            .unwrap_or(CompiledOp::AlwaysFalse),
+        "lte" => parse_filter_f64(trimmed_val)
+            .map(CompiledOp::Lte)
+            .unwrap_or(CompiledOp::AlwaysFalse),
+        _ => CompiledOp::AlwaysFalse,
+    };
+
+    Some(CompiledRule {
+        col_index: rule.col_index,
+        op,
+    })
+}
+
+fn eval_rule(row: &[String], rule: &CompiledRule) -> bool {
+    let cell = row.get(rule.col_index).map(String::as_str).unwrap_or("");
+    match &rule.op {
+        CompiledOp::Contains(needle) => needle.is_contained_in(cell),
+        CompiledOp::NotContains(needle) => !needle.is_contained_in(cell),
+        CompiledOp::Equals(needle) => needle.equals_trimmed(cell),
+        CompiledOp::StartsWith(needle) => needle.starts_trimmed(cell),
+        CompiledOp::Gt(target) => parse_filter_f64(cell).map_or(false, |v| v > *target),
+        CompiledOp::Lt(target) => parse_filter_f64(cell).map_or(false, |v| v < *target),
+        CompiledOp::Gte(target) => parse_filter_f64(cell).map_or(false, |v| v >= *target),
+        CompiledOp::Lte(target) => parse_filter_f64(cell).map_or(false, |v| v <= *target),
+        CompiledOp::AlwaysFalse => false,
     }
 }
 
@@ -326,6 +483,24 @@ fn parse_finite_f64(s: &str) -> Option<f64> {
     }
 }
 
+/// Parses numeric strings for filter comparisons, stripping thousands commas when present.
+fn parse_filter_f64(s: &str) -> Option<f64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = if trimmed.contains(',') {
+        let cleaned: String = trimmed.chars().filter(|&c| c != ',').collect();
+        cleaned.parse::<f64>()
+    } else {
+        trimmed.parse::<f64>()
+    };
+    match parsed {
+        Ok(v) if v.is_finite() => Some(v),
+        _ => None,
+    }
+}
+
 fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
     let n_len = needle_lower.len();
     if n_len == 0 {
@@ -334,14 +509,32 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
     if haystack.len() < n_len {
         return false;
     }
+    haystack.windows(n_len).any(|window| {
+        window
+            .iter()
+            .zip(needle_lower.iter())
+            .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+    })
+}
+
+fn eq_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if haystack.len() != needle_lower.len() {
+        return false;
+    }
     haystack
-        .windows(n_len)
-        .any(|window| {
-            window
-                .iter()
-                .zip(needle_lower.iter())
-                .all(|(&h, &n)| h.to_ascii_lowercase() == n)
-        })
+        .iter()
+        .zip(needle_lower.iter())
+        .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+}
+
+fn starts_with_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if haystack.len() < needle_lower.len() {
+        return false;
+    }
+    haystack[..needle_lower.len()]
+        .iter()
+        .zip(needle_lower.iter())
+        .all(|(&h, &n)| h.to_ascii_lowercase() == n)
 }
 
 fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
@@ -413,8 +606,85 @@ mod tests {
     }
 
     #[test]
+    fn apply_filters_and_or_and_numeric_operators() {
+        let raw = concat!(
+            "id;city;name;amount;status\n",
+            "1;Jakarta;Budi Santoso;\"1,500\";Paid\n",
+            "2;Surabaya;Ani Wijaya;\"2,000.5\";Pending\n",
+            "3;Bandung;Citra Lestari;800;Paid\n",
+            "4;Jakarta;Dewi Anggraini;N/A;Cancelled\n",
+            "5;Semarang;Eko Prasetyo;\"5,000\";Paid\n"
+        )
+        .as_bytes();
+        let mut engine = CsvEngine::new(raw).expect("should parse CSV");
+
+        // AND: city equals Jakarta AND amount gt 1000
+        let rules = r#"[
+            {"col_index": 1, "operator": "equals", "value": "jakarta"},
+            {"col_index": 3, "operator": "gt", "value": "1,000"},
+            {"col_index": 2, "operator": "contains", "value": "   "}
+        ]"#;
+        engine.apply_filters(String::new(), rules.to_string(), "AND".to_string());
+        assert_eq!(engine.filtered_indices, vec![0]);
+
+        // OR: city starts_with "su" OR amount lte 800
+        let or_rules = r#"[
+            {"col_index": 1, "operator": "starts_with", "value": "su"},
+            {"col_index": 3, "operator": "lte", "value": "800"}
+        ]"#;
+        engine.apply_filters(String::new(), or_rules.to_string(), "OR".to_string());
+        assert_eq!(engine.filtered_indices, vec![1, 2]);
+
+        // Global query + rule combined (global query is mandatory even in OR mode)
+        let paid_or_surabaya = r#"[
+            {"col_index": 4, "operator": "equals", "value": "paid"},
+            {"col_index": 1, "operator": "equals", "value": "surabaya"}
+        ]"#;
+        engine.apply_filters(
+            "jakarta".to_string(),
+            paid_or_surabaya.to_string(),
+            "OR".to_string(),
+        );
+        assert_eq!(engine.filtered_indices, vec![0]);
+
+        // not_contains + gte + export only filtered rows
+        let not_cancel_gte = r#"[
+            {"col_index": 4, "operator": "not_contains", "value": "cancel"},
+            {"col_index": 3, "operator": "gte", "value": "1500"}
+        ]"#;
+        engine.apply_filters(String::new(), not_cancel_gte.to_string(), "AND".to_string());
+        assert_eq!(engine.filtered_indices, vec![0, 1, 4]);
+
+        // Sort filtered indices ascending by id and verify export
+        engine.sort_by_column(0, false);
+        let exported = engine.export_filtered_csv();
+        assert_eq!(
+            exported,
+            concat!(
+                "id;city;name;amount;status\n",
+                "5;Semarang;Eko Prasetyo;5,000;Paid\n",
+                "2;Surabaya;Ani Wijaya;2,000.5;Pending\n",
+                "1;Jakarta;Budi Santoso;1,500;Paid\n"
+            )
+        );
+
+        // Numeric lt skips non-numeric "N/A" cleanly
+        let lt_rules = r#"[{"col_index": 3, "operator": "lt", "value": "1000"}]"#;
+        engine.apply_filters(String::new(), lt_rules.to_string(), "AND".to_string());
+        assert_eq!(engine.filtered_indices, vec![2]);
+
+        // Reset all filters
+        engine.apply_filters(String::new(), "[]".to_string(), "AND".to_string());
+        assert_eq!(engine.filtered_indices.len(), 5);
+    }
+
+    #[test]
     fn ascii_case_insensitive_search() {
         assert!(contains_ascii_ignore_case(b"Hello World", b"world"));
         assert!(!contains_ascii_ignore_case(b"Hi", b"hello"));
+        assert!(eq_ascii_ignore_case(b"Jakarta", b"jakarta"));
+        assert!(!eq_ascii_ignore_case(b"Jakarta Selatan", b"jakarta"));
+        assert!(starts_with_ascii_ignore_case(b"Surabaya", b"sura"));
+        assert!(!starts_with_ascii_ignore_case(b"Su", b"sura"));
     }
 }

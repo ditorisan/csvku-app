@@ -12,6 +12,33 @@ export class CsvEngine {
         wasm.__wbg_csvengine_free(ptr, 0);
     }
     /**
+     * Applies a global case-insensitive keyword filter combined with multi-column rules.
+     *
+     * - `rules_json`: JSON array of `{ col_index, operator, value }`. Rules with empty `value` are ignored.
+     * - `logic_mode`: `"OR"` (at least one rule matches) or `"AND"` (default; all rules must match).
+     * - Non-empty `global_query` must always match at least one column in addition to the rule group.
+     * @param {string} global_query
+     * @param {string} rules_json
+     * @param {string} logic_mode
+     */
+    apply_filters(global_query, rules_json, logic_mode) {
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(global_query, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(rules_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(logic_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.csvengine_apply_filters(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+    }
+    /**
      * Filters `filtered_indices` case-insensitively across all columns.
      * Passing an empty or whitespace-only query resets the filter to all rows.
      * @param {string} query

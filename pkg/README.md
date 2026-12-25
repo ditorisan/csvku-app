@@ -34,8 +34,9 @@ csvku-app/
 2. Build modul Wasm ke folder `pkg/`:
    ```bash
    wasm-pack build --target web --release
+   rm -f pkg/.gitignore
    ```
-   Perintah ini menghasilkan `./pkg/csv_viewer_wasm.js`, `./pkg/csv_viewer_wasm_bg.wasm`, dan file pendukung lainnya.
+   Perintah ini menghasilkan `./pkg/csv_viewer_wasm.js`, `./pkg/csv_viewer_wasm_bg.wasm`, dan file pendukung lainnya. Menghapus `pkg/.gitignore` penting karena `wasm-pack` secara default membuatnya berisi `*` (yang akan mencegah folder `pkg/` ikut ter-commit ke Git).
 
 3. (Opsional) Jalankan unit test Rust:
    ```bash

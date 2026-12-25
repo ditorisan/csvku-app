@@ -5,6 +5,14 @@ export class CsvEngine {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Applies a global case-insensitive keyword filter combined with multi-column rules.
+     *
+     * - `rules_json`: JSON array of `{ col_index, operator, value }`. Rules with empty `value` are ignored.
+     * - `logic_mode`: `"OR"` (at least one rule matches) or `"AND"` (default; all rules must match).
+     * - Non-empty `global_query` must always match at least one column in addition to the rule group.
+     */
+    apply_filters(global_query: string, rules_json: string, logic_mode: string): void;
+    /**
      * Filters `filtered_indices` case-insensitively across all columns.
      * Passing an empty or whitespace-only query resets the filter to all rows.
      */
@@ -41,6 +49,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_csvengine_free: (a: number, b: number) => void;
+    readonly csvengine_apply_filters: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly csvengine_apply_search: (a: number, b: number, c: number) => void;
     readonly csvengine_export_filtered_csv: (a: number) => [number, number];
     readonly csvengine_get_metadata: (a: number) => any;
